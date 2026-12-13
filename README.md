@@ -7,7 +7,7 @@ no dependency on R. The objective function is written in C++ and the program
 is compiled directly with g++.
 
 This is the same kernel as the R package
-[Rtwalk](https://cran.r-project.org/package=Rtwalk) (version 2.3.0; source on
+[Rtwalk](https://cran.r-project.org/package=Rtwalk) (version 2.4.0; source on
 [GitHub](https://github.com/rodrigosqrt3/Rtwalk)). When it
 is driven by R's random number generator, it produces exactly the same chains
 as Rtwalk, draw by draw (see [Validation](#validation)). For standalone use it
