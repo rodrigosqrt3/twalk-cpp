@@ -29,8 +29,13 @@ jobs:
       - name: Build
         run: make CXXFLAGS="-O2 -std=c++17 -Wall -Wextra -Werror"
 
-      - name: Run the example
-        run: ./build/normal 10 20000 build/chain.csv
+      - name: Objective forms give the same chain
+        run: make test CXXFLAGS="-O2 -std=c++17 -Wall -Wextra -Werror"
+
+      - name: Run the examples
+        run: |
+          ./build/normal 10 20000 build/chain.csv
+          ./build/mixture 200000
 
   # Check that the chains are identical to those of Rtwalk on CRAN.
   compare-with-rtwalk:

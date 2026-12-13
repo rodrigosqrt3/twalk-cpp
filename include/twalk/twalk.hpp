@@ -113,15 +113,59 @@ inline double neg_log_density(const std::vector<double>& h,
     0.5 * static_cast<double>(ss) / (sigma * sigma);
 }
 
+// The objective can take the point as a std::vector<double>, or as a pointer
+// and a length, double f(const double* x, int n). The second form is the one
+// of the R package Rtwalk (see Rtwalk.h), so the same function can be used
+// here and in twalk_native().
+template <class F>
+auto call_log_post(F& f, const std::vector<double>& h, int)
+    -> decltype(static_cast<double>(f(h))) {
+  return f(h);
+}
+
+template <class F>
+auto call_log_post(F& f, const std::vector<double>& h, long)
+    -> decltype(static_cast<double>(f(h.data(), static_cast<int>(h.size())))) {
+  return f(h.data(), static_cast<int>(h.size()));
+}
+
 template <class LogPost>
 double checked_log_post(LogPost& log_post, const std::vector<double>& h) {
-  double lp = log_post(h);
+  double lp = call_log_post(log_post, h, 0);
   if (std::isnan(lp) || lp == std::numeric_limits<double>::infinity()) {
     throw std::domain_error(
       "log posterior must return a finite value or -inf outside the support");
   }
   return lp;
 }
+
+inline void check_state(const State& s) {
+  if (s.x.empty() || s.xp.size() != s.x.size()) {
+    throw std::invalid_argument("x and xp must have the same, positive, length");
+  }
+}
+
+// Cumulative kernel probabilities, accumulated as R's cumsum() does and
+// multiplied by `scale` (1 unless an add-on move takes part of the mass).
+inline void cumulative_probs(const Settings& set, double scale, double cum[3]) {
+  long double acc = 0.0;
+  for (int k = 0; k < 3; ++k) {
+    acc += set.kernel_probs[k];
+    cum[k] = static_cast<double>(acc) * scale;
+  }
+}
+
+inline Kernel select_kernel(double u_kernel, const double cum[3]) {
+  for (int k = 0; k < 3; ++k) {
+    if (u_kernel < cum[k]) return static_cast<Kernel>(k);
+  }
+  return HOP;
+}
+
+// The transition once the kernel and the point to move have been drawn.
+template <class Rng, class LogPost>
+StepInfo move(State& s, LogPost& log_post, Rng& rng, const Settings& set,
+              Kernel kernel, bool moved_xp);
 
 }  // namespace detail
 
@@ -130,31 +174,25 @@ double checked_log_post(LogPost& log_post, const std::vector<double>& h) {
 template <class Rng, class LogPost>
 StepInfo step(State& s, LogPost& log_post, Rng& rng,
               const Settings& set = Settings()) {
+  detail::check_state(s);
+  double cum[3];
+  detail::cumulative_probs(set, 1.0, cum);
+  Kernel kernel = detail::select_kernel(rng.unif(), cum);
+  bool moved_xp = rng.unif() < 0.5;
+  return detail::move(s, log_post, rng, set, kernel, moved_xp);
+}
+
+namespace detail {
+
+template <class Rng, class LogPost>
+StepInfo move(State& s, LogPost& log_post, Rng& rng, const Settings& set,
+              Kernel kernel, bool moved_xp) {
   const int n = static_cast<int>(s.x.size());
-  if (n == 0 || s.xp.size() != s.x.size()) {
-    throw std::invalid_argument("x and xp must have the same, positive, length");
-  }
   const double p_phi = std::min(static_cast<double>(n), set.n1) / n;
 
-  // Cumulative kernel probabilities, accumulated as R's cumsum() does.
-  double cum[3];
-  long double acc = 0.0;
-  for (int k = 0; k < 3; ++k) {
-    acc += set.kernel_probs[k];
-    cum[k] = static_cast<double>(acc);
-  }
-
   StepInfo info;
-  double u_kernel = rng.unif();
-  int kernel = HOP;
-  for (int k = 0; k < 3; ++k) {
-    if (u_kernel < cum[k]) {
-      kernel = k;
-      break;
-    }
-  }
-  info.kernel = static_cast<Kernel>(kernel);
-  info.moved_xp = rng.unif() < 0.5;
+  info.kernel = kernel;
+  info.moved_xp = moved_xp;
 
   // `a` is the point being moved and `b` the other point.
   std::vector<double>& a = info.moved_xp ? s.xp : s.x;
@@ -252,6 +290,8 @@ StepInfo step(State& s, LogPost& log_post, Rng& rng,
   return info;
 }
 
+}  // namespace detail
+
 // Starting state, evaluating the log posterior at both points. Both must be
 // in the support and must differ in every coordinate.
 template <class LogPost>
@@ -273,16 +313,13 @@ State initial_state(LogPost& log_post, const std::vector<double>& x0,
   return s;
 }
 
-// Run n_iter transitions from `s` (which is updated, so a later call
-// continues the chain), storing every `thin`-th state.
-template <class Rng, class LogPost>
-Output run(State& s, LogPost& log_post, Rng& rng, long n_iter,
-           const Settings& set = Settings(), long thin = 1,
-           bool store_companion = true) {
+namespace detail {
+
+inline void prepare_output(Output& out, const State& s, long n_iter, long thin,
+                           bool store_companion) {
   if (n_iter < 0 || thin < 1) {
     throw std::invalid_argument("n_iter must be >= 0 and thin >= 1");
   }
-  Output out;
   out.n = s.x.size();
   const std::size_t n_store = static_cast<std::size_t>(n_iter / thin);
   out.samples.reserve(n_store * out.n);
@@ -291,6 +328,27 @@ Output run(State& s, LogPost& log_post, Rng& rng, long n_iter,
     out.companion.reserve(n_store * out.n);
     out.companion_log_post.reserve(n_store);
   }
+}
+
+inline void store_state(Output& out, const State& s, bool store_companion) {
+  out.samples.insert(out.samples.end(), s.x.begin(), s.x.end());
+  out.log_post.push_back(s.lp_x);
+  if (store_companion) {
+    out.companion.insert(out.companion.end(), s.xp.begin(), s.xp.end());
+    out.companion_log_post.push_back(s.lp_xp);
+  }
+}
+
+}  // namespace detail
+
+// Run n_iter transitions from `s` (which is updated, so a later call
+// continues the chain), storing every `thin`-th state.
+template <class Rng, class LogPost>
+Output run(State& s, LogPost& log_post, Rng& rng, long n_iter,
+           const Settings& set = Settings(), long thin = 1,
+           bool store_companion = true) {
+  Output out;
+  detail::prepare_output(out, s, n_iter, thin, store_companion);
 
   for (long i = 1; i <= n_iter; ++i) {
     StepInfo info = step(s, log_post, rng, set);
@@ -298,15 +356,7 @@ Output run(State& s, LogPost& log_post, Rng& rng, long n_iter,
     if (info.accepted) out.accepted[info.kernel] += 1;
     if (info.changed) out.moved[info.kernel] += 1;
     if (info.evaluated) out.n_evals += 1;
-
-    if (i % thin == 0) {
-      out.samples.insert(out.samples.end(), s.x.begin(), s.x.end());
-      out.log_post.push_back(s.lp_x);
-      if (store_companion) {
-        out.companion.insert(out.companion.end(), s.xp.begin(), s.xp.end());
-        out.companion_log_post.push_back(s.lp_xp);
-      }
-    }
+    if (i % thin == 0) detail::store_state(out, s, store_companion);
   }
   return out;
 }

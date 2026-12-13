@@ -1,28 +1,18 @@
-// Runs twalk.hpp with R's random number generator, so that its chains can be
-// compared draw by draw with those of the R package Rtwalk.
+// Runs twalk.hpp (and the penalty.hpp add-on) with R's random number
+// generator, so that its chains can be compared draw by draw with those of the
+// R package Rtwalk.
 
 // [[Rcpp::plugins(cpp17)]]
 #include <Rcpp.h>
 #include <twalk/twalk.hpp>
+#include <twalk/penalty.hpp>
 
 struct RRng {
   double unif() { return unif_rand(); }
   double norm() { return norm_rand(); }
 };
 
-// [[Rcpp::export]]
-Rcpp::List twalk_hpp_run(Rcpp::Function log_posterior,
-                         std::vector<double> x0, std::vector<double> xp0,
-                         long n_iter, long thin = 1) {
-  auto log_post = [&](const std::vector<double>& x) {
-    return Rcpp::as<double>(log_posterior(Rcpp::wrap(x)));
-  };
-  twalk::State s = twalk::initial_state(log_post, x0, xp0);
-
-  Rcpp::RNGScope scope;
-  RRng rng;
-  twalk::Output out = twalk::run(s, log_post, rng, n_iter, twalk::Settings(), thin);
-
+Rcpp::List as_list(const twalk::Output& out) {
   const int m = out.n_stored(), n = out.n;
   Rcpp::NumericMatrix samples(m, n), companion(m, n);
   for (int i = 0; i < m; ++i)
@@ -43,4 +33,43 @@ Rcpp::List twalk_hpp_run(Rcpp::Function log_posterior,
     Rcpp::_["proposed"] = proposed,
     Rcpp::_["accepted"] = accepted,
     Rcpp::_["n_evals"] = out.n_evals);
+}
+
+// [[Rcpp::export]]
+Rcpp::List twalk_hpp_run(Rcpp::Function log_posterior,
+                         std::vector<double> x0, std::vector<double> xp0,
+                         long n_iter, long thin = 1) {
+  auto log_post = [&](const std::vector<double>& x) {
+    return Rcpp::as<double>(log_posterior(Rcpp::wrap(x)));
+  };
+  twalk::State s = twalk::initial_state(log_post, x0, xp0);
+
+  Rcpp::RNGScope scope;
+  RRng rng;
+  twalk::Output out = twalk::run(s, log_post, rng, n_iter, twalk::Settings(), thin);
+  return as_list(out);
+}
+
+// [[Rcpp::export]]
+Rcpp::List twalk_hpp_run_penalised(Rcpp::Function log_posterior,
+                                   std::vector<double> x0, std::vector<double> xp0,
+                                   long n_iter, double prob, double kappa = 3.0,
+                                   long thin = 1) {
+  auto log_post = [&](const std::vector<double>& x) {
+    return Rcpp::as<double>(log_posterior(Rcpp::wrap(x)));
+  };
+  twalk::State s = twalk::initial_state(log_post, x0, xp0);
+
+  Rcpp::RNGScope scope;
+  RRng rng;
+  twalk::PenaltySettings pen;
+  pen.prob = prob;
+  pen.kappa = kappa;
+  twalk::PenalisedOutput out =
+    twalk::run_penalised(s, log_post, rng, n_iter, twalk::Settings(), pen, thin);
+
+  Rcpp::List res = as_list(out);
+  res["penalty"] = Rcpp::IntegerVector::create(
+    out.penalty_proposed, out.penalty_accepted, out.penalty_moved);
+  return res;
 }

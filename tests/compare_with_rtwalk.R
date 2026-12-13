@@ -45,5 +45,69 @@ for (nm in names(targets)) {
   }
 }
 
+# The penalised move (penalty.hpp) against twalk_control(penalty_prob) of
+# Rtwalk >= 2.3.0. The compiled engine must give exactly the same chain. The
+# pure-R engine may differ in the last bits on some platforms (the compiler
+# can fuse multiply-adds that R rounds separately), so it is compared with a
+# tolerance; the accept/reject decisions must still be the same.
+same_chain <- function(ref, hpp, tol) {
+  pairs <- list(
+    list(unname(ref$samples), hpp$samples),
+    list(unname(ref$companion_samples), hpp$companion_samples),
+    list(as.numeric(ref$log_posterior), hpp$log_posterior),
+    list(as.numeric(ref$companion_log_posterior), hpp$companion_log_posterior)
+  )
+  ks <- ref$kernel_statistics
+  counts_ok <- identical(as.integer(ks$proposed[1:4]), hpp$proposed) &&
+    identical(as.integer(ks$accepted[1:4]), hpp$accepted) &&
+    identical(as.integer(unlist(ks[5, c("proposed", "accepted", "moved")])),
+              hpp$penalty)
+  values_ok <- all(vapply(pairs, function(p) {
+    if (tol == 0) identical(p[[1]], p[[2]]) else isTRUE(all.equal(p[[1]], p[[2]], tolerance = tol))
+  }, logical(1)))
+  counts_ok && values_ok
+}
+
+if (packageVersion("Rtwalk") < "2.3.0") {
+  cat("\nRtwalk", as.character(packageVersion("Rtwalk")),
+      "has no penalised move: penalty.hpp not compared (needs >= 2.3.0).\n")
+} else {
+  cat("\nPenalised move (penalty.hpp):\n")
+  mixture <- function(x) {
+    log(0.3 * exp(-0.5 * sum(x^2)) + 0.7 * exp(-0.5 * sum((x - 6)^2)))
+  }
+  pen_targets <- list(
+    normal_d2 = list(f = targets$normal_d10$f, d = 2, prob = 0.3, kappa = 3),
+    mixture_d2 = list(f = mixture, d = 2, prob = 0.5, kappa = 2),
+    gamma_d5 = c(targets$gamma_d5, prob = 0.5, kappa = 3),
+    normal_d15 = list(f = targets$normal_d10$f, d = 15, prob = 0.2, kappa = 3)
+  )
+  for (nm in names(pen_targets)) {
+    tg <- pen_targets[[nm]]
+    set.seed(1)
+    x0 <- runif(tg$d, 0.5, 2)
+    xp0 <- runif(tg$d, 0.5, 2)
+    set.seed(42)
+    hpp <- twalk_hpp_run_penalised(tg$f, x0, xp0, n_iter, tg$prob, tg$kappa)
+
+    for (engine in c("cpp", "R")) {
+      set.seed(42)
+      ref <- twalk(tg$f, n_iter, x0 = x0, xp0 = xp0, show_progress = FALSE,
+                   control = twalk_control(engine = engine, penalty_prob = tg$prob,
+                                           penalty_kappa = tg$kappa))
+      status <- if (same_chain(ref, hpp, 0)) {
+        "identical"
+      } else if (engine == "R" && same_chain(ref, hpp, 1e-10)) {
+        "equal up to rounding"
+      } else {
+        failures <- failures + 1
+        "DIFFERENT"
+      }
+      cat(sprintf("%-14s engine %-3s: %s (penalised moves %d, accepted %d)\n",
+                  nm, engine, status, hpp$penalty[1], hpp$penalty[2]))
+    }
+  }
+}
+
 if (failures > 0) stop(failures, " comparison(s) failed")
-cat("\nAll chains identical to Rtwalk.\n")
+cat("\nAll chains agree with Rtwalk.\n")
