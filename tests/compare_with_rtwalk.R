@@ -41,7 +41,15 @@ for (nm in names(targets)) {
     cat(sprintf("%-14s engine %-3s: %s (acceptance %.3f)\n", nm, engine,
                 if (same) "identical" else "DIFFERENT",
                 sum(hpp$accepted) / n_iter))
-    if (!same) failures <- failures + 1
+    if (!same) {
+      failures <- failures + 1
+      d <- abs(unname(ref$samples) - hpp$samples)
+      cat(sprintf("    samples: max |difference| %.3g, first row that differs: %s\n",
+                  max(d), if (any(d > 0)) which(rowSums(d) > 0)[1] else "none"))
+      cat(sprintf("    log posterior: max |difference| %.3g; same dims: %s\n",
+                  max(abs(as.numeric(ref$log_posterior) - hpp$log_posterior)),
+                  identical(dim(unname(ref$samples)), dim(hpp$samples))))
+    }
   }
 }
 
