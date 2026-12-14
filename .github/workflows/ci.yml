@@ -30,20 +30,15 @@ jobs:
         run: make CXXFLAGS="-O2 -std=c++17 -Wall -Wextra -Werror"
 
       - name: Objective forms give the same chain
-        run: |
-          make test CXXFLAGS="-O2 -std=c++17 -Wall -Wextra -Werror" > test.log 2>&1 || {
-            cat test.log
-            echo "::error::$(head -c 3500 test.log | tr '\n' '|')"
-            exit 1
-          }
-          cat test.log
+        run: make test CXXFLAGS="-O2 -std=c++17 -Wall -Wextra -Werror"
 
       - name: Run the examples
         run: |
           ./build/normal 10 20000 build/chain.csv
           ./build/mixture 200000
 
-  # Check that the chains are identical to those of Rtwalk on CRAN.
+  # Check that the chains agree with those of Rtwalk on CRAN: same decisions,
+  # and draws identical or equal up to rounding.
   compare-with-rtwalk:
     runs-on: ubuntu-latest
     steps:
@@ -57,10 +52,4 @@ jobs:
         run: Rscript -e 'install.packages(c("Rtwalk", "Rcpp"))'
 
       - name: Compare with Rtwalk
-        run: |
-          make check > compare.log 2>&1 || {
-            cat compare.log
-            echo "::error::$(grep -E 'DIFFERENT|samples:|log posterior:|rror' compare.log | head -c 3500 | tr '\n' '|')"
-            exit 1
-          }
-          cat compare.log
+        run: make check
